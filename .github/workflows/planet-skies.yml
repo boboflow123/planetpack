@@ -1,5 +1,6 @@
 name: Build PixelPick planet sky textures
 on:
+  workflow_dispatch:
   push:
     branches: [main]
     paths: ['.github/workflows/planet-skies.yml']
