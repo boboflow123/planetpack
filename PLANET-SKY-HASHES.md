@@ -4,9 +4,9 @@ Only sky assets were added. Normal BSL can override resource-pack skies.
 
 |Pack|Color|SHA-1|
 |---|---|---|
-|Mercury.zip|#59B975|d9b30e139321437a22c6c3e1266bee5e75f6ff1b|
-|Venus.zip|#E98DBD|fdc8aa1c1fac8ede2fa66357000a4bb076bbddc9|
-|Mars.zip|#C94D46|7e5c1b4ef77e61c9b0dbf20ba848d7ba4536999d|
-|Jupiter.zip|#9B6BC6|74cd24f27357196c92e81d5131d6587ca5f98402|
-|Saturn.zip|#D9C49B|dc343e4c1df1e83d1023d9583bb2a4b98cc0d056|
-|Sun.zip|#F4D447|3a33114fa4f0f15a7e7fa264ec80e69bf5f88397|
+|Mercury.zip|#59B975|2df98665c81650a9fc6f239863d7c2092ea9953c|
+|Venus.zip|#E98DBD|7f5c1214ecb46c1cb8c320232e5357c46212c1b9|
+|Mars.zip|#C94D46|7ea142ab00e1c426c713d6e44affbdad494687d8|
+|Jupiter.zip|#9B6BC6|d2d7cb06f64120a5881662790b8965fe3ccc9ed9|
+|Saturn.zip|#D9C49B|ece3c52a3f2d39e8efa34aebaec3def07819272f|
+|Sun.zip|#F4D447|a616143174aa06a84657fe5d0b4d9a0490c6dca6|
