@@ -1,0 +1,82 @@
+name: Build PixelPick planet sky textures
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/planet-skies.yml']
+permissions:
+  contents: write
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: true
+      - run: python -m pip install Pillow
+      - name: Preserve existing planet ZIP assets and add custom sky textures
+        shell: bash
+        run: |
+          python - <<'PY'
+          from PIL import Image, ImageDraw
+          from pathlib import Path
+          import hashlib, io, math, random, zipfile
+          colors={'Mercury':'#59B975','Venus':'#E98DBD','Mars':'#C94D46','Jupiter':'#9B6BC6','Saturn':'#D9C49B','Sun':'#F4D447'}
+          props=b'source=./sky1.png\nblend=replace\nrotate=false\nweather=clear rain thunder\n'
+          rows=['# New SHA-1 hashes for ForceResourcepacks','','Only sky assets were added. Normal BSL can override resource-pack skies.','','|Pack|Color|SHA-1|','|---|---|---|']
+          for name,color in colors.items():
+              path=Path(name+'.zip')
+              if not path.is_file(): raise RuntimeError('Missing original pack: '+str(path))
+              with zipfile.ZipFile(path) as z:
+                  if z.testzip(): raise RuntimeError('Original archive corrupted: '+str(path))
+                  original={i.filename:(i,z.read(i)) for i in z.infolist()}
+              rgb=tuple(bytes.fromhex(color[1:]))
+              # Each face has a dark, planet-tinted atmosphere with fine stars.
+              img=Image.new('RGBA',(384,256))
+              px=img.load(); rng=random.Random(name)
+              for y in range(256):
+                  for x in range(384):
+                      shade=.18+.28*math.sin(math.pi*((y%128)/128))
+                      px[x,y]=(*[int(c*shade) for c in rgb],255)
+              d=ImageDraw.Draw(img)
+              for row in range(2):
+                  for col in range(3):
+                      for _ in range(65):
+                          x=col*128+rng.randrange(128);y=row*128+rng.randrange(128)
+                          d.point((x,y),fill=(175,175,175,255))
+              sky=io.BytesIO();img.save(sky,format='PNG')
+              end=Image.new('RGBA',(16,16),tuple(int(c*.30) for c in rgb)+(255,))
+              endbuf=io.BytesIO();end.save(endbuf,format='PNG')
+              changes={}
+              for dimension in ['world0','world1']:
+                  prefix='assets/minecraft/optifine/sky/'+dimension+'/'
+                  changes[prefix+'sky1.png']=sky.getvalue()
+                  changes[prefix+'sky1.properties']=props
+              changes['assets/minecraft/textures/environment/end_sky.png']=endbuf.getvalue()
+              output=io.BytesIO()
+              with zipfile.ZipFile(output,'w') as z:
+                  for key,(info,body) in original.items():
+                      if key not in changes: z.writestr(info,body)
+                  for key,body in changes.items():
+                      z.writestr(key,body,compress_type=zipfile.ZIP_DEFLATED,compresslevel=8)
+              new=output.getvalue()
+              with zipfile.ZipFile(io.BytesIO(new)) as z:
+                  if z.testzip(): raise RuntimeError('Output archive corrupted: '+str(path))
+                  for key,(info,body) in original.items():
+                      if key not in changes and z.read(key)!=body: raise RuntimeError('Changed unrelated asset: '+key)
+                  if z.read('pack.mcmeta')!=original['pack.mcmeta'][1]: raise RuntimeError('Changed pack metadata')
+              path.write_bytes(new)
+              sha=hashlib.sha1(new).hexdigest()
+              rows.append('|'+name+'.zip|'+color+'|'+sha+'|')
+              print(name+'.zip',color,sha)
+          Path('PLANET-SKY-HASHES.md').write_text('\n'.join(rows)+'\n')
+          PY
+      - name: Commit the updated existing ZIPs
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add Mercury.zip Venus.zip Mars.zip Jupiter.zip Saturn.zip Sun.zip PLANET-SKY-HASHES.md
+          git diff --cached --check
+          if ! git diff --cached --quiet; then
+            git commit -m "Add planet-specific sky assets and updated pack hashes"
+            git push
+          fi
