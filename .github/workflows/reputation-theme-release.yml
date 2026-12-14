@@ -1,0 +1,65 @@
+name: Publish exact tested reputation theme
+on:
+  push:
+    branches: ['ui/reputation-theme-release']
+    paths: ['.github/workflows/reputation-theme-release.yml','reputation/build_tested_theme.py']
+permissions:
+  contents: read
+concurrency:
+  group: pixelpick-resource-pack-release
+  cancel-in-progress: false
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - run: |
+          python3 -m pip install --break-system-packages Pillow==11.3.0
+          python3 reputation/build_tested_theme.py
+          python3 - <<'PY'
+          import zipfile, json, stat, re
+          from pathlib import PurePosixPath
+          with zipfile.ZipFile('out/PixelPickv40-ReputationUI-TEST.zip') as z:
+              seen=set()
+              for i in z.infolist():
+                  n=i.filename
+                  assert n not in seen and not n.startswith('/') and '..' not in PurePosixPath(n).parts and chr(92) not in n and not stat.S_ISLNK(i.external_attr>>16)
+                  seen.add(n)
+                  if n.endswith(('.json','.mcmeta')):json.loads(z.read(n).decode('utf-8-sig'))
+                  if n.endswith('.png'):assert z.open(n).read(8)==bytes.fromhex('89504e470d0a1a0a')
+              assert z.testzip() is None and 'pack.mcmeta' in seen
+          PY
+          cd out
+          sha1sum *.zip > SHA1SUMS.txt
+          sha256sum *.zip > SHA256SUMS.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: exact-tested-reputation-pack
+          path: out/
+          retention-days: 3
+          if-no-files-found: error
+  publish:
+    needs: verify
+    if: github.run_attempt == 1 && github.ref == 'refs/heads/ui/reputation-theme-release'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: exact-tested-reputation-pack
+      - name: Publish immutable verified pack version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          pack=PixelPickv40-ReputationUI-TEST.zip
+          tag=pack-v40-reputation-ui-1
+          printf '%s  %s\n' 4598578312c6dc8271fd6e5821e955f2249f94cd8548e97af6b8f094beb56095 "$pack" | sha256sum -c -
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then exit 1; fi
+          gh release create "$tag" "$pack" SHA1SUMS.txt SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "PixelPick v40 reputation UI" --notes "Exact artifact tested with Paper 26.3 and native Java dialog packets. Existing 1199 pack entries unchanged. Actual client rendering not verified. No server configuration change."
+          curl --fail --silent --show-error --location --max-time 90 "https://github.com/$GITHUB_REPOSITORY/releases/download/$tag/$pack" -o downloaded.zip
+          printf '%s  %s\n' be911cbf1176aa2d68116d90d5d825f67f775004 downloaded.zip | sha1sum -c -
+          printf '%s  %s\n' 4598578312c6dc8271fd6e5821e955f2249f94cd8548e97af6b8f094beb56095 downloaded.zip | sha256sum -c -
+          echo "PASS: public release downloaded and verified"
