@@ -1,0 +1,29 @@
+name: Build unpublished native nametag texture prototype
+on:
+  push:
+    branches: [main]
+    paths: ['nametags/**','.github/workflows/native-nametag-prototype.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  prototype:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Build isolated font candidate
+        run: |
+          mkdir -p "$RUNNER_TEMP/nametag"
+          python3 nametags/build_native_marker_candidate.py PixelPickv40-Combined-Wildlife-HUD-TEST.zip "$RUNNER_TEMP/nametag/PixelPick-v40-Nametag-Font-PROTOTYPE.zip"
+          cd "$RUNNER_TEMP/nametag"
+          sha1sum *.zip > SHA1SUMS.txt
+          sha256sum *.zip > SHA256SUMS.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: native-nametag-font-prototype
+          path: ${{ runner.temp }}/nametag/
+          retention-days: 3
+          if-no-files-found: error
