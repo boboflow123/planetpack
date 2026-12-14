@@ -1,0 +1,118 @@
+name: Validate and publish PixelPick resource packs
+on:
+  push:
+    branches: [main]
+    paths:
+      - '**.zip'
+      - '**.mcpack'
+      - '.github/workflows/resource-pack-release.yml'
+      - '.github/resource-pack-release-request.json'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: pixelpick-resource-pack-release
+  cancel-in-progress: false
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      publish: ${{ steps.check.outputs.publish }}
+      tag: ${{ steps.check.outputs.tag }}
+      filename: ${{ steps.check.outputs.filename }}
+      sha1: ${{ steps.check.outputs.sha1 }}
+      sha256: ${{ steps.check.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Validate pack structure and generate checksums
+        id: check
+        env:
+          EVENT_BEFORE: ${{ github.event.before }}
+          EVENT_NAME: ${{ github.event_name }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import hashlib,json,os,re,stat,subprocess,zipfile
+          from pathlib import Path,PurePosixPath
+          def validate(p):
+              assert p.is_file() and p.stat().st_size <= 100*1024*1024, f'Missing/oversized pack: {p}'
+              with zipfile.ZipFile(p) as z:
+                  entries=z.infolist()
+                  assert len(entries) <= 50000 and sum(i.file_size for i in entries) <= 1024*1024*1024, 'Archive expansion limit'
+                  names=set()
+                  for i in entries:
+                      n=i.filename
+                      assert n and not n.startswith('/') and not chr(92) in n and not '..' in PurePosixPath(n).parts and not re.match(r'^[A-Za-z]:',n), f'Unsafe path: {n}'
+                      assert n not in names and not stat.S_ISLNK(i.external_attr >> 16), f'Duplicate or symlink: {n}'
+                      names.add(n)
+                  assert z.testzip() is None, 'Corrupt ZIP member'
+                  meta='manifest.json' if p.suffix.lower()=='.mcpack' else 'pack.mcmeta'
+                  assert meta in names, f'Missing root {meta}'
+                  obj=json.loads(z.read(meta).decode('utf-8-sig'))
+                  if meta=='pack.mcmeta':
+                      assert isinstance(obj.get('pack'),dict), 'Missing pack metadata'
+                      assert any(n.startswith('assets/') and not n.endswith('/') for n in names), 'Missing Java assets'
+                  else:
+                      assert isinstance(obj.get('header'),dict) and isinstance(obj.get('modules'),list), 'Invalid Bedrock manifest'
+                  for i in entries:
+                      if i.filename.endswith(('.json','.mcmeta')):
+                          try: json.loads(z.read(i).decode('utf-8-sig'))
+                          except Exception as e: raise ValueError(f'{i.filename}: {e}') from e
+                      if i.filename.lower().endswith('.png'):
+                          assert z.open(i).read(8)==bytes.fromhex('89504e470d0a1a0a'), f'Invalid PNG signature: {i.filename}'
+              b=p.read_bytes()
+              return hashlib.sha1(b).hexdigest(),hashlib.sha256(b).hexdigest()
+          request=Path('.github/resource-pack-release-request.json')
+          changed=[]
+          before=os.environ.get('EVENT_BEFORE','')
+          if os.environ['EVENT_NAME']=='push' and re.fullmatch('[0-9a-f]{40}',before) and int(before,16):
+              subprocess.run(['git','fetch','--no-tags','--depth=1','origin',before],check=True)
+              changed=subprocess.check_output(['git','diff','--name-only',before,'HEAD'],text=True).splitlines()
+          publish=request.as_posix() in changed and request.is_file()
+          files=[Path(n) for n in changed if Path(n).suffix.lower() in ('.zip','.mcpack') and Path(n).is_file() and '/' not in n]
+          if not files: files=[Path('PixelPickv40-Combined-Wildlife-HUD-TEST.zip')]
+          if publish:
+              d=json.loads(request.read_text())
+              assert set(d)=={'filename','tag','sha256','confirm'} and d['confirm']=='PUBLISH_VALIDATED_PACK'
+              assert re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,180}\.(zip|mcpack)',d['filename'])
+              assert re.fullmatch(r'pack-[A-Za-z0-9][A-Za-z0-9_.-]{0,100}',d['tag'])
+              assert re.fullmatch('[a-f0-9]{64}',d['sha256'])
+              candidate=Path(d['filename'])
+              if candidate not in files: files.append(candidate)
+          for p in files:
+              a,b=validate(p)
+              print(f'{p}: SHA-1 {a}; SHA-256 {b}')
+              if publish and p==candidate:
+                  assert b==d['sha256'], 'Requested hash mismatch'
+                  with open(os.environ['GITHUB_OUTPUT'],'a') as f:
+                      f.write(f'publish=true\ntag={d["tag"]}\nfilename={p.name}\nsha1={a}\nsha256={b}\n')
+          PY
+  publish:
+    needs: validate
+    if: needs.validate.outputs.publish == 'true' && github.ref == 'refs/heads/main' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Publish a new version without replacing existing releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.validate.outputs.tag }}
+          PACK: ${{ needs.validate.outputs.filename }}
+          SHA1: ${{ needs.validate.outputs.sha1 }}
+          SHA256: ${{ needs.validate.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          printf '%s  %s\n' "$SHA256" "$PACK" | sha256sum --check
+          printf '%s  %s\n' "$SHA1" "$PACK" > SHA1SUMS.txt
+          printf '%s  %s\n' "$SHA256" "$PACK" > SHA256SUMS.txt
+          if git ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null; then
+            echo "Tag already exists; refusing to replace it"; exit 1
+          fi
+          gh release create "$TAG" "$PACK" SHA1SUMS.txt SHA256SUMS.txt --target "$GITHUB_SHA" --title "$TAG" --notes "Validated archive structure and checksums. No Lagless changes. Client rendering and gameplay not tested by this workflow."
