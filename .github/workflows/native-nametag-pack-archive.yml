@@ -1,0 +1,86 @@
+name: Validate and draft-archive exact additive nametag pack
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/native-nametag-pack-archive.yml']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: pixelpick-resource-pack-release
+  cancel-in-progress: false
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - name: Retrieve exact original and additive candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release download pack-v40-reputation-ui-1 --repo "$GITHUB_REPOSITORY" --pattern PixelPickv40-ReputationUI-TEST.zip -D "$RUNNER_TEMP/base"
+          gh run download 49415966570 --repo "$GITHUB_REPOSITORY" -n native-nametag-reputation-pack-candidate -D "$RUNNER_TEMP/pack"
+          (cd "$RUNNER_TEMP/base"; echo '4598578312c6dc8271fd6e5821e955f2249f94cd8548e97af6b8f094beb56095  PixelPickv40-ReputationUI-TEST.zip' | sha256sum -c)
+          (cd "$RUNNER_TEMP/pack"; echo 'a0d4f7824843a3c490905017161ed6a5eeaf40f171265f75efaa49b5c211d2a9  PixelPickv40-ReputationUI-NametagFont-TEST.zip' | sha256sum -c; echo '2796106f124089535f929a61526ff97d7aeb1a7a  PixelPickv40-ReputationUI-NametagFont-TEST.zip' | sha1sum -c)
+          python3 - <<'PY'
+          import pathlib,os,zipfile,json,stat,struct,hashlib,re
+          from pathlib import PurePosixPath
+          root=pathlib.Path(os.environ['RUNNER_TEMP'])
+          base=root/'base/PixelPickv40-ReputationUI-TEST.zip'
+          cand=root/'pack/PixelPickv40-ReputationUI-NametagFont-TEST.zip'
+          assert hashlib.sha1(base.read_bytes()).hexdigest()=='be911cbf1176aa2d68116d90d5d825f67f775004'
+          assert cand.stat().st_size <= 100*1024*1024
+          with zipfile.ZipFile(base) as b,zipfile.ZipFile(cand) as z:
+              names=z.namelist()
+              assert len(names)==len(set(names)) and len(names)<=50000
+              assert sum(i.file_size for i in z.infolist())<=1024*1024*1024
+              assert z.testzip() is None
+              assert set(names)-set(b.namelist())=={'assets/pixelpick/font/negative_reputation.json','assets/pixelpick/textures/font/negative_reputation.png'}
+              assert all(b.read(n)==z.read(n) for n in b.namelist())
+              for i in z.infolist():
+                  n=i.filename
+                  assert n and not n.startswith('/') and chr(92) not in n and '..' not in PurePosixPath(n).parts and not re.match(r'^[A-Za-z]:',n) and not stat.S_ISLNK(i.external_attr>>16),n
+                  if n.endswith(('.json','.mcmeta')):json.loads(z.read(n).decode('utf-8-sig'))
+                  if n.lower().endswith('.png'):assert z.open(i).read(8)==bytes.fromhex('89504e470d0a1a0a'),n
+              print('Pack metadata:',json.loads(z.read('pack.mcmeta'))['pack'])
+              font=json.loads(z.read('assets/pixelpick/font/negative_reputation.json'))
+              assert font=={'providers':[{'type':'bitmap','file':'pixelpick:font/negative_reputation.png','ascent':7,'height':8,'chars':['☠']}]}
+              assert struct.unpack('>II',z.read('assets/pixelpick/textures/font/negative_reputation.png')[16:24])==(8,8)
+          print('PASS: all archive paths, JSON, PNG signatures and exact additive font assets validated; original pack byte-identical entry by entry')
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: validated-native-nametag-pack
+          path: ${{ runner.temp }}/pack/
+          retention-days: 3
+          if-no-files-found: error
+  archive:
+    needs: validate
+    if: github.run_attempt == 1 && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - name: Preserve versioned candidate draft and verify readback
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" -n validated-native-nametag-pack -D "$RUNNER_TEMP/archive"
+          cd "$RUNNER_TEMP/archive"
+          pack=PixelPickv40-ReputationUI-NametagFont-TEST.zip
+          echo 'a0d4f7824843a3c490905017161ed6a5eeaf40f171265f75efaa49b5c211d2a9  PixelPickv40-ReputationUI-NametagFont-TEST.zip' | sha256sum -c
+          tag=pack-v40-reputation-ui-nametag-font-1
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo 'Release already exists; refusing to replace it'; exit 1
+          fi
+          sha1sum "$pack" > SHA1SUMS.txt
+          sha256sum "$pack" > SHA256SUMS.txt
+          gh release create "$tag" "$pack" SHA1SUMS.txt SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --draft --target "$GITHUB_SHA" --title "$tag" --notes "Exact validated additive nametag font candidate on pack-v40-reputation-ui-1. Two new assets only. Pending gameplay gate and graphical review; no live URL or server changes."
+          gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft,assets | python3 -c 'import sys,json; d=json.load(sys.stdin); assert d["isDraft"]; assert any(a["name"]=="PixelPickv40-ReputationUI-NametagFont-TEST.zip" for a in d["assets"])'
+          gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern "$pack" -D "$RUNNER_TEMP/readback"
+          (cd "$RUNNER_TEMP/readback"; echo 'a0d4f7824843a3c490905017161ed6a5eeaf40f171265f75efaa49b5c211d2a9  PixelPickv40-ReputationUI-NametagFont-TEST.zip' | sha256sum -c)
+          echo 'PASS: exact draft release asset readback; not published or configured'
