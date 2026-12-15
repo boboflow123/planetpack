@@ -1,0 +1,33 @@
+name: Publish exact gameplay-tested nametag pack
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/native-nametag-pack-publish.yml']
+permissions:
+  contents: write
+concurrency:
+  group: pixelpick-resource-pack-release
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.run_attempt == 1 && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - name: Verify existing draft and publish only exact asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag=pack-v40-reputation-ui-nametag-font-1
+          pack=PixelPickv40-ReputationUI-NametagFont-TEST.zip
+          gh api "repos/$GITHUB_REPOSITORY/releases/482627736" > "$RUNNER_TEMP/release.json"
+          python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d["tag_name"]=="pack-v40-reputation-ui-nametag-font-1"; assert d["draft"]; assert any(a["name"]=="PixelPickv40-ReputationUI-NametagFont-TEST.zip" and a["digest"]=="sha256:a0d4f7824843a3c490905017161ed6a5eeaf40f171265f75efaa49b5c211d2a9" for a in d["assets"])' "$RUNNER_TEMP/release.json"
+          gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern "$pack" -D "$RUNNER_TEMP/check"
+          echo "a0d4f7824843a3c490905017161ed6a5eeaf40f171265f75efaa49b5c211d2a9  $RUNNER_TEMP/check/$pack" | sha256sum -c
+          echo "2796106f124089535f929a61526ff97d7aeb1a7a  $RUNNER_TEMP/check/$pack" | sha1sum -c
+          gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --latest=false
+          curl -fsSL --max-time 90 "https://github.com/$GITHUB_REPOSITORY/releases/download/$tag/$pack" -o "$RUNNER_TEMP/public.zip"
+          echo "a0d4f7824843a3c490905017161ed6a5eeaf40f171265f75efaa49b5c211d2a9  $RUNNER_TEMP/public.zip" | sha256sum -c
+          echo "2796106f124089535f929a61526ff97d7aeb1a7a  $RUNNER_TEMP/public.zip" | sha1sum -c
+          echo 'PASS: exact public nametag pack download; no server changes'
