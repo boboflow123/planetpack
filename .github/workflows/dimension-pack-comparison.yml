@@ -1,0 +1,44 @@
+name: Compare public HUD pack inputs
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/dimension-pack-comparison.yml']
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify both public ZIPs and compare decompressed assets
+        run: |
+          set -euo pipefail
+          base=https://github.com/boboflow123/planetpack/releases/download
+          curl -fsSL --retry 3 "$base/pack-v40-reputation-ui-1/PixelPickv40-ReputationUI-TEST.zip" -o original.zip
+          curl -fsSL --retry 3 "$base/pack-v40-reputation-ui-nametag-font-1/PixelPickv40-ReputationUI-NametagFont-TEST.zip" -o additive.zip
+          echo "4598578312c6dc8271fd6e5821e955f2249f94cd8548e97af6b8f094beb56095  original.zip" | sha256sum -c -
+          echo "a0d4f7824843a3c490905017161ed6a5eeaf40f171265f75efaa49b5c211d2a9  additive.zip" | sha256sum -c -
+          python3 - <<'PY'
+          from zipfile import ZipFile
+          from hashlib import sha256
+          from pathlib import PurePosixPath
+          def read(path):
+              with ZipFile(path) as z:
+                  entries={}
+                  for item in z.infolist():
+                      if item.is_dir(): continue
+                      name=item.filename
+                      assert name not in entries and not name.startswith('/') and '..' not in PurePosixPath(name).parts
+                      entries[name]=sha256(z.read(item)).hexdigest()
+                  assert 'pack.mcmeta' in entries
+                  return entries
+          a,b=map(read,['original.zip','additive.zip'])
+          changes=[k for k in a if a[k]!=b.get(k)]
+          print('Original',len(a),'Additive',len(b),'modified or missing',len(changes))
+          print('Added',sorted(b.keys()-a.keys())[:30])
+          print('BetterHud files',sum(k.startswith('assets/betterhud/') for k in b))
+          print('BetterHud fonts',sorted(k for k in b if k.startswith('assets/betterhud/font/'))[:15])
+          print('Shaders',sorted(k for k in b if '/shaders/' in k)[:15])
+          print('Preexisting dimension paths',sorted(k for k in b if 'pixelpick_dimension' in k)[:15])
+          assert not changes,changes[:20]
+          PY
